@@ -14,6 +14,10 @@ struct Cell {
     unsigned char material;
 };
 
+struct Point {
+    int x, y;
+};
+
 static struct Cell world[Height][Width];
 static unsigned char updated[Height][Width];
 static uint32_t seed = 91;
@@ -21,6 +25,13 @@ static struct termios saved;
 static volatile sig_atomic_t done;
 
 static const unsigned char colors[] = {235, 241, 179};
+static const struct {
+    enum Material material;
+    const char *name;
+} brushes[] = {
+    {Sand, "Sand"}, {Rock, "Rock"}, {Air, "Eraser"}
+};
+
 static uint32_t random_bits(void)
 {
     seed = seed * UINT32_C(1664525) + UINT32_C(1013904223);
@@ -88,17 +99,42 @@ static void tick(void)
     }
 }
 
-static void display(void)
+static void paint(struct Point cursor, unsigned tool)
 {
+    world[cursor.y][cursor.x] = (struct Cell){brushes[tool].material};
+}
+
+static int clamp(int value, int high)
+{
+    return value < 1 ? 1 : value > high ? high : value;
+}
+
+static void display(struct Point cursor, unsigned tool, int drawing, int paused)
+{
+    /* The thin marks and half blocks point to the upper or lower simulation cell. */
+    static const char *const cursor_marks[2][2] = {
+        {"\342\226\224", "\342\226\201"},
+        {"\342\226\200", "\342\226\204"}
+    };
+    printf("\33[H  \33[48;5;%dm  \33[0m  %u %s\33[K\r\n",
+           colors[brushes[tool].material], tool + 1, brushes[tool].name);
     for (int y = 0; y < Height; y += 2) {
         for (int x = 0; x < Width; ++x) {
             unsigned upper = colors[world[y][x].material];
             unsigned lower = colors[world[y + 1][x].material];
-            printf("\33[38;5;%u;48;5;%um\342\226\200", upper, lower);
-
+            if (x == cursor.x && cursor.y / 2 == y / 2) {
+                int bottom = cursor.y != y;
+                printf("\33[38;5;255;48;5;%um%s", bottom ? upper : lower,
+                       cursor_marks[drawing][bottom]);
+            } else {
+                printf("\33[38;5;%u;48;5;%um\342\226\200", upper, lower);
+            }
         }
         printf("\33[0m\33[K\r\n");
     }
+    printf("1 Sand  2 Rock  3 Eraser\33[K\r\n");
+    printf("WASD move  Space brush  P %s  C clear  Q quit\33[K\r\n",
+           paused ? "resume" : "pause");
     fflush(stdout);
 }
 
@@ -115,7 +151,9 @@ int main(void)
     signal(SIGINT, finish);
     signal(SIGTERM, finish);
 
-
+    struct Point cursor = {32, 10};
+    unsigned tool = 0;
+    int drawing = 0, paused = 0;
     unsigned char input;
     clear_world();
     printf("\33[?1049h\33[?25l\33[2J");
@@ -123,14 +161,22 @@ int main(void)
         while (read(STDIN_FILENO, &input, 1) == 1) {
             int key = tolower(input);
             if (key == 'q') { done = 1; break; }
+            if (key >= '1' && key <= '3') tool = key - '1';
+            if (key == ' ') drawing ^= 1;
+            if (key == 'p') paused ^= 1;
+            if (key == 'c') clear_world();
+            cursor.x = clamp(cursor.x + (key == 'd') - (key == 'a'), Width - 2);
+            cursor.y = clamp(cursor.y + (key == 's') - (key == 'w'), Height - 2);
+            if (drawing)
+                paint(cursor, tool);
         }
         if (done)
             break;
-        if (random_bits() % 3 == 0)
-            world[1][Width / 2].material = Sand;
-        display();
-        tick();
-
+        if (drawing)
+            paint(cursor, tool);
+        display(cursor, tool, drawing, paused);
+        if (!paused)
+            tick();
         poll(0, 0, 30);
     }
     printf("\33[0m\33[?25h\33[?1049l");
