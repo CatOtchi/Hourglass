@@ -8,7 +8,7 @@
 #include <unistd.h>
 
 enum { Width = 64, Height = 40 };
-enum Material { Air, Rock, Sand };
+enum Material { Air, Rock, Sand, Water };
 
 struct Cell {
     unsigned char material;
@@ -24,12 +24,12 @@ static uint32_t seed = 91;
 static struct termios saved;
 static volatile sig_atomic_t done;
 
-static const unsigned char colors[] = {235, 241, 179};
+static const unsigned char colors[] = {235, 241, 179, 39};
 static const struct {
     enum Material material;
     const char *name;
 } brushes[] = {
-    {Sand, "Sand"}, {Rock, "Rock"}, {Air, "Eraser"}
+    {Sand, "Sand"}, {Water, "Water"}, {Rock, "Rock"}, {Air, "Eraser"}
 };
 
 static uint32_t random_bits(void)
@@ -56,8 +56,7 @@ static void clear_world(void)
 
 static int can_enter(enum Material moving, enum Material target)
 {
-    (void)moving;
-    return target == Air;
+    return target == Air || (moving == Sand && target == Water);
 }
 
 static int move_to(int x, int y, int nx, int ny)
@@ -66,6 +65,11 @@ static int move_to(int x, int y, int nx, int ny)
     enum Material target = world[ny][nx].material;
     if (!can_enter(current.material, target) || (target != Air && updated[ny][nx]))
         return 0;
+    if (x != nx && y != ny &&
+        !can_enter(current.material, world[y][nx].material) &&
+        !can_enter(current.material, world[ny][x].material))
+        return 0;
+
     world[y][x] = world[ny][nx];
     world[ny][nx] = current;
     updated[y][x] = updated[ny][nx] = 1;
@@ -75,7 +79,7 @@ static int move_to(int x, int y, int nx, int ny)
 static void advance_cell(int x, int y)
 {
     enum Material material = world[y][x].material;
-    if (material != Sand)
+    if (material != Sand && material != Water)
         return;
 
     int side = random_bits() & 1 ? 1 : -1;
@@ -83,7 +87,8 @@ static void advance_cell(int x, int y)
         move_to(x, y, x + side, y + 1) ||
         move_to(x, y, x - side, y + 1))
         return;
-
+    if (material == Water && !move_to(x, y, x + side, y))
+        move_to(x, y, x - side, y);
 }
 
 static void tick(void)
@@ -132,7 +137,7 @@ static void display(struct Point cursor, unsigned tool, int drawing, int paused)
         }
         printf("\33[0m\33[K\r\n");
     }
-    printf("1 Sand  2 Rock  3 Eraser\33[K\r\n");
+    printf("1 Sand  2 Water  3 Rock  4 Eraser\33[K\r\n");
     printf("WASD move  Space brush  P %s  C clear  Q quit\33[K\r\n",
            paused ? "resume" : "pause");
     fflush(stdout);
@@ -161,7 +166,7 @@ int main(void)
         while (read(STDIN_FILENO, &input, 1) == 1) {
             int key = tolower(input);
             if (key == 'q') { done = 1; break; }
-            if (key >= '1' && key <= '3') tool = key - '1';
+            if (key >= '1' && key <= '4') tool = key - '1';
             if (key == ' ') drawing ^= 1;
             if (key == 'p') paused ^= 1;
             if (key == 'c') clear_world();
