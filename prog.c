@@ -7,11 +7,13 @@
 #include <termios.h>
 #include <unistd.h>
 
-enum { Width = 64, Height = 40 };
-enum Material { Air, Rock, Sand, Water };
+enum { Width = 64, Height = 40, Area = Width * Height };
+enum Material { Air, Rock, Sand, Water, Lava, Steam, Glass, Moss };
+enum { SteamCoolingTime = 85 };
 
 struct Cell {
     unsigned char material;
+    unsigned char life;
 };
 
 struct Point {
@@ -24,12 +26,14 @@ static uint32_t seed = 91;
 static struct termios saved;
 static volatile sig_atomic_t done;
 
-static const unsigned char colors[] = {235, 241, 179, 39};
+static const struct Point faces[] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+static const unsigned char colors[] = {235, 241, 179, 39, 202, 153, 98, 77};
 static const struct {
     enum Material material;
     const char *name;
 } brushes[] = {
-    {Sand, "Sand"}, {Water, "Water"}, {Rock, "Rock"}, {Air, "Eraser"}
+    {Sand, "Sand"}, {Water, "Water"}, {Lava, "Lava"},
+    {Rock, "Rock"}, {Moss, "Moss"}, {Air, "Eraser"}
 };
 
 static uint32_t random_bits(void)
@@ -49,14 +53,56 @@ static void clear_world(void)
     for (int y = 0; y < Height; ++y) {
         for (int x = 0; x < Width; ++x) {
             int rim = x == 0 || x == Width - 1 || y == 0 || y == Height - 1;
-            world[y][x] = (struct Cell){rim ? Rock : Air};
+            world[y][x] = (struct Cell){rim ? Rock : Air, 0};
+        }
+    }
+}
+
+static struct Cell vapor(void)
+{
+    return (struct Cell){Steam, SteamCoolingTime + random_bits() % 35};
+}
+
+static int react(struct Cell *a, struct Cell *b)
+{
+    if (a->material > b->material) {
+        struct Cell *swap = a;
+        a = b;
+        b = swap;
+    }
+    if (b->material == Lava && a->material == Water) {
+        *a = vapor();
+        *b = (struct Cell){Glass, 0};
+    } else if (b->material == Lava && a->material == Sand) {
+        *a = (struct Cell){Glass, 0};
+    } else if (b->material == Moss && a->material == Lava) {
+        *b = vapor();
+    } else if (b->material == Moss && a->material == Water && random_bits() % 12 == 0) {
+        *a = (struct Cell){Moss, 0};
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+static void contacts(void)
+{
+    /* Shared faces are contact. Two cells on opposite sides of a step are separate. */
+    for (int y = 1; y < Height - 1; ++y) {
+        for (int x = 1; x < Width - 1; ++x) {
+            for (int face = 0; face < 2 && !updated[y][x]; ++face) {
+                int nx = x + faces[face].x, ny = y + faces[face].y;
+                if (!updated[ny][nx] && react(&world[y][x], &world[ny][nx]))
+                    updated[y][x] = updated[ny][nx] = 1;
+            }
         }
     }
 }
 
 static int can_enter(enum Material moving, enum Material target)
 {
-    return target == Air || (moving == Sand && target == Water);
+    return target == Air || (moving != Steam && target == Steam) ||
+        (moving == Sand && target == Water);
 }
 
 static int move_to(int x, int y, int nx, int ny)
@@ -76,24 +122,96 @@ static int move_to(int x, int y, int nx, int ny)
     return 1;
 }
 
+static int distance_to_drop(int x, int y, int direction, int reach, enum Material liquid)
+{
+    for (int distance = 1; distance <= reach; ++distance) {
+        int next = x + direction * distance;
+        if (!can_enter(liquid, world[y][next].material))
+            break;
+        if (can_enter(liquid, world[y + 1][next].material))
+            return distance;
+    }
+    return reach + 1;
+}
+
+static void spread_liquid(int x, int y, int direction, enum Material liquid)
+{
+    int first = distance_to_drop(x, y, direction, 4, liquid);
+    int other = distance_to_drop(x, y, -direction, 4, liquid);
+    if (other < first)
+        direction = -direction;
+    if (!move_to(x, y, x + direction, y))
+        move_to(x, y, x - direction, y);
+}
+
 static void advance_cell(int x, int y)
 {
-    enum Material material = world[y][x].material;
-    if (material != Sand && material != Water)
+    struct Cell *cell = &world[y][x];
+    enum Material material = cell->material;
+    if (material != Sand && material != Water && material != Lava && material != Steam)
+        return;
+    if (material == Steam && (!cell->life || --cell->life == 0)) {
+        *cell = (struct Cell){Water, 0};
+        return;
+    }
+
+    int fall = material == Steam ? -1 : 1;
+    int side = random_bits() & 1 ? 1 : -1;
+    if (move_to(x, y, x, y + fall) ||
+        move_to(x, y, x + side, y + fall) ||
+        move_to(x, y, x - side, y + fall))
         return;
 
-    int side = random_bits() & 1 ? 1 : -1;
-    if (move_to(x, y, x, y + 1) ||
-        move_to(x, y, x + side, y + 1) ||
-        move_to(x, y, x - side, y + 1))
-        return;
-    if (material == Water && !move_to(x, y, x + side, y))
+    if (material == Water || material == Lava) {
+        spread_liquid(x, y, side, material);
+    } else if (material == Steam && !move_to(x, y, x + side, y)) {
         move_to(x, y, x - side, y);
+    }
+}
+
+static void level_water(void)
+{
+    unsigned char seen[Height][Width] = {{0}};
+    struct Point queue[Area];
+    for (int y = 1; y < Height - 1; ++y) {
+        for (int x = 1; x < Width - 1; ++x) {
+            if (seen[y][x] || world[y][x].material != Water)
+                continue;
+            int head = 0, tail = 1;
+            struct Point high = {0, Height};
+            struct Point low = {0, 0};
+            queue[0] = (struct Point){x, y};
+            seen[y][x] = 1;
+            while (head < tail) {
+                struct Point cell = queue[head++];
+                if (world[cell.y - 1][cell.x].material == Air) {
+                    if (cell.y < high.y)
+                        high = cell;
+                    if (cell.y - 1 > low.y)
+                        low = (struct Point){cell.x, cell.y - 1};
+                }
+                for (int face = 0; face < 4; ++face) {
+                    int nx = cell.x + faces[face].x, ny = cell.y + faces[face].y;
+                    if (!seen[ny][nx] && world[ny][nx].material == Water) {
+                        seen[ny][nx] = 1;
+                        queue[tail++] = (struct Point){nx, ny};
+                    }
+                }
+            }
+            /* Transfer one cell of water through the connected pool to the lower surface. */
+            if (high.y < low.y) {
+                world[high.y][high.x] = (struct Cell){Air, 0};
+                world[low.y][low.x] = (struct Cell){Water, 0};
+                seen[low.y][low.x] = 1;
+            }
+        }
+    }
 }
 
 static void tick(void)
 {
     memset(updated, 0, sizeof updated);
+    contacts();
     for (int y = Height - 2; y > 0; --y) {
         int right_first = random_bits() & 1;
         for (int column = 1; column < Width - 1; ++column) {
@@ -102,11 +220,12 @@ static void tick(void)
                 advance_cell(x, y);
         }
     }
+    level_water();
 }
 
 static void paint(struct Point cursor, unsigned tool)
 {
-    world[cursor.y][cursor.x] = (struct Cell){brushes[tool].material};
+    world[cursor.y][cursor.x] = (struct Cell){brushes[tool].material, 0};
 }
 
 static int clamp(int value, int high)
@@ -137,7 +256,7 @@ static void display(struct Point cursor, unsigned tool, int drawing, int paused)
         }
         printf("\33[0m\33[K\r\n");
     }
-    printf("1 Sand  2 Water  3 Rock  4 Eraser\33[K\r\n");
+    printf("1 Sand  2 Water  3 Lava  4 Rock  5 Moss  6 Eraser\33[K\r\n");
     printf("WASD move  Space brush  P %s  C clear  Q quit\33[K\r\n",
            paused ? "resume" : "pause");
     fflush(stdout);
@@ -166,7 +285,7 @@ int main(void)
         while (read(STDIN_FILENO, &input, 1) == 1) {
             int key = tolower(input);
             if (key == 'q') { done = 1; break; }
-            if (key >= '1' && key <= '4') tool = key - '1';
+            if (key >= '1' && key <= '6') tool = key - '1';
             if (key == ' ') drawing ^= 1;
             if (key == 'p') paused ^= 1;
             if (key == 'c') clear_world();
