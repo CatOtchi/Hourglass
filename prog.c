@@ -136,12 +136,32 @@ static int distance_to_drop(int x, int y, int direction, int reach, enum Materia
 
 static void spread_liquid(int x, int y, int direction, enum Material liquid)
 {
-    int first = distance_to_drop(x, y, direction, 4, liquid);
-    int other = distance_to_drop(x, y, -direction, 4, liquid);
-    if (other < first)
+    int reach = liquid == Water ? 7 : 2;
+    int first = distance_to_drop(x, y, direction, reach, liquid);
+    int other = distance_to_drop(x, y, -direction, reach, liquid);
+    if (other < first) {
         direction = -direction;
-    if (!move_to(x, y, x + direction, y))
-        move_to(x, y, x - direction, y);
+        first = other;
+    }
+    if (first <= reach || world[y - 1][x].material == liquid ||
+        (liquid == Water && random_bits() % 16 == 0)) {
+        if (!move_to(x, y, x + direction, y))
+            move_to(x, y, x - direction, y);
+    }
+}
+
+static int steam_condenses(int x, int y)
+{
+    struct Cell *steam = &world[y][x];
+    for (int face = 0; face < 4; ++face) {
+        int nx = x + faces[face].x, ny = y + faces[face].y;
+        if (world[ny][nx].material == Lava) {
+            if (steam->life < SteamCoolingTime)
+                steam->life = SteamCoolingTime;
+            return 0;
+        }
+    }
+    return !steam->life || --steam->life == 0;
 }
 
 static void advance_cell(int x, int y)
@@ -150,7 +170,9 @@ static void advance_cell(int x, int y)
     enum Material material = cell->material;
     if (material != Sand && material != Water && material != Lava && material != Steam)
         return;
-    if (material == Steam && (!cell->life || --cell->life == 0)) {
+    if (material == Lava && random_bits() % 3)
+        return;
+    if (material == Steam && steam_condenses(x, y)) {
         *cell = (struct Cell){Water, 0};
         return;
     }
