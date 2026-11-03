@@ -63,6 +63,17 @@ static struct Cell vapor(void)
     return (struct Cell){Steam, SteamCoolingTime + random_bits() % 35};
 }
 
+static const struct Reaction {
+    enum Material first, second;
+    enum Material result_a, result_b;
+    unsigned odds;
+} reactions[] = {
+    {Water, Lava, Steam, Glass, 1},
+    {Sand, Lava, Glass, Lava, 1},
+    {Lava, Moss, Lava, Steam, 1},
+    {Water, Moss, Moss, Moss, 12}
+};
+
 static int react(struct Cell *a, struct Cell *b)
 {
     if (a->material > b->material) {
@@ -70,19 +81,19 @@ static int react(struct Cell *a, struct Cell *b)
         a = b;
         b = swap;
     }
-    if (b->material == Lava && a->material == Water) {
-        *a = vapor();
-        *b = (struct Cell){Glass, 0};
-    } else if (b->material == Lava && a->material == Sand) {
-        *a = (struct Cell){Glass, 0};
-    } else if (b->material == Moss && a->material == Lava) {
-        *b = vapor();
-    } else if (b->material == Moss && a->material == Water && random_bits() % 12 == 0) {
-        *a = (struct Cell){Moss, 0};
-    } else {
-        return 0;
+    for (unsigned i = 0; i < sizeof reactions / sizeof reactions[0]; ++i) {
+        const struct Reaction *rule = &reactions[i];
+        if (a->material != rule->first || b->material != rule->second)
+            continue;
+        if (rule->odds > 1 && random_bits() % rule->odds)
+            return 0;
+        if (a->material != rule->result_a)
+            *a = rule->result_a == Steam ? vapor() : (struct Cell){rule->result_a, 0};
+        if (b->material != rule->result_b)
+            *b = rule->result_b == Steam ? vapor() : (struct Cell){rule->result_b, 0};
+        return 1;
     }
-    return 1;
+    return 0;
 }
 
 static void contacts(void)
