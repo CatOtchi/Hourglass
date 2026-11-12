@@ -1,5 +1,6 @@
 SHELL= bash
 CFLAGS ?= -O2 -std=c11
+LDLIBS += -lcurses
 
 .PHONY: all run preprocess clean clobber
 all: prog
