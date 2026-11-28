@@ -42,6 +42,4 @@ Since I'm a sucker for digital logic, I couldn't help turning sparks and a piece
 
 To actually make an AND gate, make a piece of glass by placing lava and cooling it. Then attach metal above and below said glass. If sparks reach the glass from both above and below on the same tick, any metal connected to the right or left of the glass will also receive a pulse. If only the top or bottom gets a pulse, the horizontal attachments won't.
 
----
-
 ![CatOtchi forum signature](https://raw.githubusercontent.com/CatOtchi/CatOtchi/main/assets/forum-signature.png)
